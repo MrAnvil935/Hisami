@@ -257,6 +257,11 @@
   // /web command (raw web results, no AI involved).
   "web_command_name": "web",
   "web_command_description": "Search the web, no AI involved",
+  // /leaderboard command (per-user token + cost totals, public).
+  "leaderboard_command_name": "leaderboard",
+  "leaderboard_command_description": "Shows the token usage leaderboard",
+  // How many users the leaderboard lists.
+  "leaderboard_size": 10,
 
   // System prompt for /prompt (deliberately NOT the Hisami persona).
   "prompt_system": "You are a helpful assistant.",

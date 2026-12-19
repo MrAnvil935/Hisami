@@ -29,6 +29,7 @@ from memory import recall as mem_recall
 from memory import split as mem_split
 from memory import store as mem_store
 from memory import summary as mem_summary
+from memory import usage as mem_usage
 from memory import vision as mem_vision
 from memory import web as mem_web
 
@@ -72,6 +73,8 @@ RESTART_REQUIRED_KEYS = frozenset({
     "prompt_command_description",
     "web_command_name",
     "web_command_description",
+    "leaderboard_command_name",
+    "leaderboard_command_description",
 })
 
 
@@ -133,6 +136,8 @@ def apply_config(cfg, initial=False):
     global VISION_MODEL, VISION_OLLAMA_CTX, VISION_OLLAMA_MODEL
     global VISION_TEMPERATURE, VISION_TIMEOUT, WEB_COMMAND_DESCRIPTION
     global WEB_COMMAND_NAME, config
+    global LEADERBOARD_COMMAND_NAME, LEADERBOARD_COMMAND_DESCRIPTION
+    global LEADERBOARD_SIZE
     config = cfg
 
     # You can change those in config
@@ -315,6 +320,13 @@ def apply_config(cfg, initial=False):
     WEB_COMMAND_NAME = cfg.get("web_command_name", "web")
     WEB_COMMAND_DESCRIPTION = cfg.get(
         "web_command_description", "Search the web, no AI involved")
+    # /leaderboard command (per-user token/cost totals).
+    LEADERBOARD_COMMAND_NAME = cfg.get("leaderboard_command_name",
+                                       "leaderboard")
+    LEADERBOARD_COMMAND_DESCRIPTION = cfg.get(
+        "leaderboard_command_description",
+        "Shows the token usage leaderboard")
+    LEADERBOARD_SIZE = cfg.get("leaderboard_size", 10)
 
     SEARCH_ENABLED = cfg.get("search_enabled", True)
     SEARCH_MAX_RESULTS = cfg.get("search_max_results", 4)
@@ -1378,7 +1390,7 @@ async def startup_model_check():
 
 async def ollama_chat(messages, model=None, temperature=0.9,
                       num_ctx=None, timeout=None, purpose="chat",
-                      num_predict=None, debug_key=None):
+                      num_predict=None, debug_key=None, usage=None):
     resolved_model = model or OLLAMA_MODEL
     options = {
         "temperature": temperature,
@@ -1416,6 +1428,8 @@ async def ollama_chat(messages, model=None, temperature=0.9,
 
         if r.status_code == 200:
             text = strip_thinking(body["message"]["content"])
+            if usage is not None:
+                mem_usage.accumulate(usage, *mem_usage.from_ollama(body))
             if debug_key is not None:
                 _pending_debug[debug_key] = mem_debug.normalize_record(
                     "ollama", resolved_model, payload, body, latency_ms,
@@ -1454,17 +1468,22 @@ def _openrouter_provider_for(model):
 async def openrouter_chat(messages, model, tag_as_fallback=False,
                           temperature=0.9, max_tokens=None,
                           timeout=None, max_retries=None, purpose="chat",
-                          debug_key=None):
+                          debug_key=None, usage=None):
     """
     One OpenRouter request with retries.
     Returns the reply text, or None so the caller can fall back.
     Every attempt is dumped in full to llm.jsonl (never headers).
+    When `usage` is a dict, the winning call's tokens/cost are added to it.
     """
     payload = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "top_p": 0.95,
+        # Ask OpenRouter to always report token usage + cost in the
+        # response so /leaderboard can total them (ignored by providers
+        # that don't support it).
+        "usage": {"include": True},
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
@@ -1565,6 +1584,9 @@ async def openrouter_chat(messages, model, tag_as_fallback=False,
                 log.warning("[%s] Unexpected response shape.", model)
                 return None
 
+            if usage is not None:
+                mem_usage.accumulate(usage, *mem_usage.from_openrouter(data))
+
             if tag_as_fallback:
                 reply = f"-# [fallback: {model}]\n{reply}"
 
@@ -1604,18 +1626,21 @@ async def openrouter_chat(messages, model, tag_as_fallback=False,
     return None
 
 
-async def generate_reply(messages, purpose="chat", debug_key=None):
+async def generate_reply(messages, purpose="chat", debug_key=None,
+                         usage=None):
     """
     Fallback chain: local Ollama → OpenRouter primary → OpenRouter fallback.
     Returns the reply text, or None if everything failed.
     When debug_key is given, the winning backend stashes a normalized
     record in _pending_debug[debug_key] for the 🔍 reaction handler.
+    When `usage` is a dict, only the winning backend's tokens/cost are
+    added to it (a failed attempt contributes nothing).
     """
     if await asyncio.to_thread(is_ollama_model_loaded):
         log.info("[generate] Using loaded Ollama model")
 
         reply = await ollama_chat(messages, purpose=purpose,
-                                  debug_key=debug_key)
+                                  debug_key=debug_key, usage=usage)
         if reply:
             return reply
 
@@ -1623,7 +1648,7 @@ async def generate_reply(messages, purpose="chat", debug_key=None):
 
     reply = await openrouter_chat(messages, MODEL, purpose=purpose,
                                   max_tokens=(MAIN_MAX_TOKENS or None),
-                                  debug_key=debug_key)
+                                  debug_key=debug_key, usage=usage)
     if reply:
         return reply
 
@@ -1632,7 +1657,7 @@ async def generate_reply(messages, purpose="chat", debug_key=None):
     return await openrouter_chat(messages, FALLBACK_MODEL,
                                  tag_as_fallback=True, purpose=purpose,
                                  max_tokens=(MAIN_MAX_TOKENS or None),
-                                 debug_key=debug_key)
+                                 debug_key=debug_key, usage=usage)
 
 
 async def summary_generate(messages, purpose="summary", max_tokens=None):
@@ -1717,11 +1742,12 @@ def download_image(url):
         return None
 
 
-async def vision_generate(image_b64, question):
+async def vision_generate(image_b64, question, usage=None):
     """Describe an image: local vision model → OpenRouter vision model.
 
     Never touches the main chat models. Fail-soft: returns '' so the
     reply goes out without image context instead of erroring.
+    When `usage` is a dict, the winning backend's tokens/cost are added.
     """
     if await asyncio.to_thread(is_ollama_model_loaded, VISION_OLLAMA_MODEL):
         log.info("[vision] Using local Ollama model (%s)", VISION_OLLAMA_MODEL)
@@ -1755,6 +1781,8 @@ async def vision_generate(image_b64, question):
                                 latency_ms,
                                 "ok" if r.status_code == 200 else "http-error")
             if r.status_code == 200:
+                if usage is not None:
+                    mem_usage.accumulate(usage, *mem_usage.from_ollama(body))
                 return strip_thinking(body["message"]["content"])
             log.warning("Ollama vision HTTP %s", r.status_code)
         except Exception as e:
@@ -1794,6 +1822,8 @@ async def vision_generate(image_b64, question):
                             _vision_log_payload(payload), data, latency_ms,
                             "ok" if r.status_code == 200 else "http-error")
         if r.status_code == 200:
+            if usage is not None:
+                mem_usage.accumulate(usage, *mem_usage.from_openrouter(data))
             return data["choices"][0]["message"]["content"].strip()
         log.warning("[vision] OpenRouter HTTP %s", r.status_code)
     except Exception as e:
@@ -1974,8 +2004,12 @@ async def build_reply_context_block(channel_id, message, target, window_ids,
         bot_id, bot_name, names)
 
 
-async def describe_image(source_key, image_url, question=VISION_QUESTION):
-    """Return (description, cached). Downloads, downscales, describes."""
+async def describe_image(source_key, image_url, question=VISION_QUESTION,
+                         usage=None):
+    """Return (description, cached). Downloads, downscales, describes.
+
+    A cache hit costs nothing, so `usage` is only touched on a real call.
+    """
     get_desc = getattr(mem_store, "get_image_desc", None)
     set_desc = getattr(mem_store, "set_image_desc", None)
 
@@ -1998,7 +2032,7 @@ async def describe_image(source_key, image_url, question=VISION_QUESTION):
         return "", False
 
     image_b64 = base64.b64encode(small).decode("ascii")
-    desc = await vision_generate(image_b64, question)
+    desc = await vision_generate(image_b64, question, usage=usage)
 
     if desc and set_desc is not None:
         await asyncio.to_thread(
@@ -2394,8 +2428,19 @@ class ContinuePromptModal(discord.ui.Modal):
             log.debug("PROMPT-CONTINUE SENT TO MODEL (%d msgs):\n%s\n[END PROMPT]",
                         len(conversation["messages"]),
                         json.dumps(conversation["messages"], ensure_ascii=False))
+            usage = mem_usage.empty()
             reply = await generate_reply(conversation["messages"],
-                                           purpose="prompt-continue")
+                                           purpose="prompt-continue",
+                                           usage=usage)
+            try:
+                await asyncio.to_thread(
+                    mem_store.add_usage, str(conversation.get("user_id", "")),
+                    str(getattr(interaction.user, "display_name", "") or ""),
+                    usage.get("input_tokens", 0),
+                    usage.get("output_tokens", 0),
+                    usage.get("cost", 0.0))
+            except Exception:
+                log.exception("usage record failed")
 
             if reply is None:
                 reply = "All models are currently unavailable 💀"
@@ -3073,6 +3118,20 @@ async def status(interaction: discord.Interaction):
     await interaction.followup.send(text)
 
 
+@tree.command(name=LEADERBOARD_COMMAND_NAME,
+              description=LEADERBOARD_COMMAND_DESCRIPTION)
+async def leaderboard(interaction: discord.Interaction):
+    """Per-user token/cost leaderboard (public, global incl. DMs)."""
+    await interaction.response.defer()
+
+    rows, totals = await asyncio.gather(
+        asyncio.to_thread(mem_store.get_usage_leaderboard, LEADERBOARD_SIZE),
+        asyncio.to_thread(mem_store.get_usage_totals),
+    )
+    await interaction.followup.send(
+        mem_usage.format_leaderboard(rows, totals, LEADERBOARD_SIZE))
+
+
 @tree.command(name="reload",
               description="Reload config.json without restarting (admin only)")
 async def reload_config_cmd(interaction: discord.Interaction):
@@ -3215,7 +3274,16 @@ async def prompt_command(
         log.debug("PROMPT-COMMAND SENT TO MODEL (%d msgs):\n%s\n[END PROMPT]",
                     len(messages),
                     json.dumps(messages, ensure_ascii=False))
-        reply = await generate_reply(messages, purpose="prompt")
+        usage = mem_usage.empty()
+        reply = await generate_reply(messages, purpose="prompt", usage=usage)
+        try:
+            await asyncio.to_thread(
+                mem_store.add_usage, str(interaction.user.id),
+                str(getattr(interaction.user, "display_name", "") or ""),
+                usage.get("input_tokens", 0), usage.get("output_tokens", 0),
+                usage.get("cost", 0.0))
+        except Exception:
+            log.exception("usage record failed")
 
         if reply is None:
             reply = "All models are currently unavailable 💀"
@@ -3426,11 +3494,12 @@ async def on_message(message):
 
                 # First (and only) image: own upload, link, or replied-to.
                 image_descriptions = []
+                usage = mem_usage.empty()
                 source_key, image_url, image_source = await resolve_prompt_image(
                     message, reply_target)
                 if source_key and image_url:
                     desc, cached = await describe_image(
-                        source_key, image_url)
+                        source_key, image_url, usage=usage)
                     if desc:
                         log.info("[vision] description ready (%d chars, cached=%s)",
                                  len(desc), cached)
@@ -3479,7 +3548,21 @@ async def on_message(message):
                 # to this message.
                 _pending_debug.pop(message.channel.id, None)
                 reply = await generate_reply(
-                    messages, debug_key=message.channel.id)
+                    messages, debug_key=message.channel.id, usage=usage)
+
+                # Record this user's token/cost usage (fail-soft: a DB
+                # hiccup must never break the reply).
+                try:
+                    await asyncio.to_thread(
+                        mem_store.add_usage,
+                        str(message.author.id),
+                        str(getattr(message.author, "display_name", "")
+                            or ""),
+                        usage.get("input_tokens", 0),
+                        usage.get("output_tokens", 0),
+                        usage.get("cost", 0.0))
+                except Exception:
+                    log.exception("usage record failed")
 
                 # FINAL SAFETY NET
                 if reply is None:

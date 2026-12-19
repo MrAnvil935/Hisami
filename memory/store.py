@@ -11,6 +11,7 @@ Tables:
   user_facts    - durable per-user facts
   channel_state - summarizer bookkeeping
   image_cache   - vision descriptions keyed by image source URL
+  usage_stats   - per-user token/cost totals for /leaderboard
 """
 
 import json
@@ -78,6 +79,16 @@ CREATE TABLE IF NOT EXISTS image_cache (
     key         TEXT PRIMARY KEY,
     description TEXT NOT NULL,
     created_at  REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_stats (
+    user_id       TEXT PRIMARY KEY,
+    display_name  TEXT NOT NULL DEFAULT '',
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost          REAL NOT NULL DEFAULT 0,
+    calls         INTEGER NOT NULL DEFAULT 0,
+    updated_at    REAL NOT NULL
 );
 """
 
@@ -840,3 +851,91 @@ def stats(channel_id=None):
     except OSError:
         size = 0
     return {"messages": m, "summaries": s, "facts": f, "db_bytes": size}
+
+
+# ---------------- usage stats (/leaderboard) ----------------
+
+def add_usage(user_id, display_name="", input_tokens=0, output_tokens=0,
+              cost=0.0, calls=1):
+    """Accumulate one user's token/cost usage (upsert, additive).
+
+    Counters add onto any existing row; the display name is refreshed
+    only when a non-empty one is supplied. No-op for an empty user_id.
+    """
+    uid = str(user_id or "").strip()
+    if not uid:
+        return
+    try:
+        tin, tout = int(input_tokens or 0), int(output_tokens or 0)
+    except (TypeError, ValueError):
+        tin = tout = 0
+    try:
+        calls = int(calls or 0)
+    except (TypeError, ValueError):
+        calls = 0
+    cost = _num(cost)
+    con = _connect()
+    try:
+        con.execute(
+            """INSERT INTO usage_stats
+                   (user_id, display_name, input_tokens, output_tokens,
+                    cost, calls, updated_at)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(user_id) DO UPDATE SET
+                   display_name = CASE
+                       WHEN excluded.display_name != ''
+                       THEN excluded.display_name
+                       ELSE usage_stats.display_name END,
+                   input_tokens = usage_stats.input_tokens
+                                  + excluded.input_tokens,
+                   output_tokens = usage_stats.output_tokens
+                                   + excluded.output_tokens,
+                   cost = usage_stats.cost + excluded.cost,
+                   calls = usage_stats.calls + excluded.calls,
+                   updated_at = excluded.updated_at""",
+            (uid, str(display_name or ""), tin, tout, cost, calls,
+             time.time()),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+def get_usage_leaderboard(limit=10):
+    """Top users by total tokens (input+output), then cost. Best first."""
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 10
+    con = _connect()
+    try:
+        rows = con.execute(
+            """SELECT user_id, display_name, input_tokens, output_tokens,
+                      cost, calls
+               FROM usage_stats
+               ORDER BY (input_tokens + output_tokens) DESC, cost DESC,
+                        updated_at ASC
+               LIMIT ?""",
+            (max(0, limit),),
+        ).fetchall()
+    finally:
+        con.close()
+    return [dict(r) for r in rows]
+
+
+def get_usage_totals():
+    """Aggregate usage across all users (for the leaderboard header)."""
+    con = _connect()
+    try:
+        row = con.execute(
+            """SELECT COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                      COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                      COALESCE(SUM(cost), 0) AS cost,
+                      COALESCE(SUM(calls), 0) AS calls
+               FROM usage_stats""").fetchone()
+    finally:
+        con.close()
+    if not row:
+        return {"input_tokens": 0, "output_tokens": 0, "cost": 0.0,
+                "calls": 0}
+    return dict(row)

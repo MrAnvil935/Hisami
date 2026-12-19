@@ -24,7 +24,13 @@ The bot builds an embedding index from exported Discord messages and uses it as 
   results button shows the queries plus what the model was given. The
   Continue buttons open a modal; dismissing it leaves the conversation
   usable (a failed generation re-enables them so it stays retryable).
-* Slash commands for status information and maintenance
+* Slash commands for status information and maintenance, plus
+  `/leaderboard` — a public per-user ranking of token usage (input and
+  output shown separately, with total tokens and cost) accumulated from
+  mention replies and `/prompt`; local (Ollama) tokens count toward the
+  totals at $0 cost. Cost comes from OpenRouter's `usage` (BYOK/local
+  included); background summarizer/fact/curator calls are not attributed
+  to users.
 * Two-sink debug logging: concise terminal + full payloads on disk
 * Replies on @-mention in servers; in DMs every message gets a reply
   (5s per-user cooldown still applies everywhere)
@@ -145,6 +151,8 @@ Tunable groups (all have built-in defaults, see `config.json`):
   `style_examples_max_count` — context-free tone snippets
 * `memory_*` — buffer size, summary chunk size, recall limits, cooldowns
 * `search_*` — web search triggers and limits
+* `leaderboard_command_name` / `leaderboard_command_description` /
+  `leaderboard_size` — the `/leaderboard` command and how many users it lists
 * `log_*` / `llm_dump_enabled` — debug logging verbosity and retention
 
 ---
