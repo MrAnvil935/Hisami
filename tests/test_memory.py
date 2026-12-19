@@ -22,6 +22,7 @@ from memory import recall as mem_recall
 from memory import store as mem_store
 from memory import styleprofile as mem_styleprofile
 from memory import summary as mem_summary
+from memory import usage as mem_usage
 from memory import vision as mem_vision
 from memory import web as mem_web
 
@@ -1686,6 +1687,136 @@ class ConfigTest(unittest.TestCase):
         # non-dict inputs tolerated
         self.assertEqual(mem_config.diff_configs(None, {"a": 1}), ["a"])
         self.assertEqual(mem_config.diff_configs(None, None), [])
+
+
+class UsageParseTest(unittest.TestCase):
+    def test_accumulate_adds_and_tolerates_junk(self):
+        u = mem_usage.empty()
+        mem_usage.accumulate(u, 100, 20, 0.005)
+        mem_usage.accumulate(u, 5, 1, 0.001)
+        self.assertEqual(u["input_tokens"], 105)
+        self.assertEqual(u["output_tokens"], 21)
+        self.assertAlmostEqual(u["cost"], 0.006)
+        # bad values never raise, count as 0
+        mem_usage.accumulate(u, "x", None, "y")
+        self.assertEqual((u["input_tokens"], u["output_tokens"]), (105, 21))
+        # None accumulator becomes a fresh one
+        fresh = mem_usage.accumulate(None, 7, 3, 0.0)
+        self.assertEqual((fresh["input_tokens"], fresh["output_tokens"]),
+                         (7, 3))
+
+    def test_from_openrouter(self):
+        data = {"usage": {"prompt_tokens": 120, "completion_tokens": 40,
+                          "total_tokens": 160, "cost": 0.0021}}
+        self.assertEqual(mem_usage.from_openrouter(data),
+                         (120, 40, 0.0021))
+        # missing usage / cost
+        self.assertEqual(mem_usage.from_openrouter({}), (0, 0, 0.0))
+        self.assertEqual(
+            mem_usage.from_openrouter(
+                {"usage": {"prompt_tokens": 5, "completion_tokens": 5}}),
+            (5, 5, 0.0))
+        self.assertEqual(mem_usage.from_openrouter(None), (0, 0, 0.0))
+
+    def test_from_ollama_is_free(self):
+        body = {"prompt_eval_count": 300, "eval_count": 75}
+        self.assertEqual(mem_usage.from_ollama(body), (300, 75, 0.0))
+        self.assertEqual(mem_usage.from_ollama({}), (0, 0, 0.0))
+
+    def test_format_cost(self):
+        self.assertEqual(mem_usage.format_cost(0), "$0")
+        self.assertEqual(mem_usage.format_cost(0.000123), "$0.000123")
+        self.assertEqual(mem_usage.format_cost(0.5), "$0.5000")
+        self.assertEqual(mem_usage.format_cost(3.5), "$3.50")
+
+    def test_format_leaderboard(self):
+        rows = [
+            {"user_id": "u1", "username": "alice", "input_tokens": 1000,
+             "output_tokens": 200, "cost": 0.02},
+            {"user_id": "u2", "username": "", "input_tokens": 10,
+             "output_tokens": 5, "cost": 0.0},
+        ]
+        totals = {"input_tokens": 1010, "output_tokens": 205, "cost": 0.02}
+        out = mem_usage.format_leaderboard(rows, totals, 10)
+        self.assertIn("## Token leaderboard", out)
+        self.assertIn("1. **alice**", out)
+        self.assertIn("1,000 in", out)
+        self.assertIn("200 out", out)
+        self.assertIn("1,200 total", out)
+        self.assertIn("$0.0200", out)
+        # empty username falls back to the id
+        self.assertIn("2. **user u2**", out)
+        # totals header
+        self.assertIn("**All users:**", out)
+
+    def test_format_leaderboard_empty_and_limit(self):
+        out = mem_usage.format_leaderboard([], None, 10)
+        self.assertIn("No usage recorded yet.", out)
+        # limit caps the number of rendered rows (input is already ranked)
+        ranked = [{"user_id": f"u{i}", "username": f"n{i}",
+                   "input_tokens": i, "output_tokens": 0, "cost": 0.0}
+                  for i in range(5)][::-1]
+        capped = mem_usage.format_leaderboard(ranked, None, 2)
+        self.assertIn("**n4**", capped)
+        self.assertIn("**n3**", capped)
+        self.assertNotIn("**n2**", capped)
+
+
+class UsageStoreTest(TempDBMixin, unittest.TestCase):
+    def test_add_usage_accumulates_and_ranks(self):
+        mem_store.add_usage("u1", "alice", 100, 20, 0.005)
+        mem_store.add_usage("u1", "", 50, 10, 0.001)   # adds, keeps name
+        mem_store.add_usage("u2", "bob", 10, 5, 0.0)
+        mem_store.add_usage("", "ignored", 999, 999, 9.9)  # empty id no-op
+        rows = mem_store.get_usage_leaderboard(10)
+        self.assertEqual([r["user_id"] for r in rows], ["u1", "u2"])
+        self.assertEqual(rows[0]["input_tokens"], 150)
+        self.assertEqual(rows[0]["output_tokens"], 30)
+        self.assertAlmostEqual(rows[0]["cost"], 0.006)
+        self.assertEqual(rows[0]["username"], "alice")
+        self.assertEqual(rows[0]["calls"], 2)
+
+    def test_usage_totals(self):
+        mem_store.add_usage("u1", "alice", 100, 20, 0.005)
+        mem_store.add_usage("u2", "bob", 10, 5, 0.001)
+        totals = mem_store.get_usage_totals()
+        self.assertEqual(totals["input_tokens"], 110)
+        self.assertEqual(totals["output_tokens"], 25)
+        self.assertAlmostEqual(totals["cost"], 0.006)
+        self.assertEqual(totals["calls"], 2)
+
+    def test_legacy_display_name_column_migrates_to_username(self):
+        import sqlite3
+        con = sqlite3.connect(self.path)
+        con.execute("DROP TABLE usage_stats")
+        con.execute(
+            """CREATE TABLE usage_stats (
+                   user_id TEXT PRIMARY KEY,
+                   display_name TEXT NOT NULL DEFAULT '',
+                   input_tokens INTEGER NOT NULL DEFAULT 0,
+                   output_tokens INTEGER NOT NULL DEFAULT 0,
+                   cost REAL NOT NULL DEFAULT 0,
+                   calls INTEGER NOT NULL DEFAULT 0,
+                   updated_at REAL NOT NULL)""")
+        con.execute("INSERT INTO usage_stats VALUES "
+                    "('u9', 'oldnick', 5, 5, 0.01, 1, 0)")
+        con.commit()
+        con.close()
+        mem_store.init_db()  # migration runs on startup
+        rows = mem_store.get_usage_leaderboard(5)
+        self.assertEqual(rows[0]["user_id"], "u9")
+        self.assertEqual(rows[0]["username"], "oldnick")  # renamed in place
+        # new writes update the username
+        mem_store.add_usage("u9", "newname", 1, 1, 0.0)
+        self.assertEqual(
+            mem_store.get_usage_leaderboard(5)[0]["username"], "newname")
+
+    def test_usage_totals_empty_table_is_zeroed(self):
+        totals = mem_store.get_usage_totals()  # fresh DB, no rows
+        self.assertEqual(totals["input_tokens"], 0)
+        self.assertEqual(totals["output_tokens"], 0)
+        self.assertEqual(totals["cost"], 0)
+        self.assertEqual(mem_store.get_usage_leaderboard(10), [])
 
 
 if __name__ == "__main__":

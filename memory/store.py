@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS image_cache (
 
 CREATE TABLE IF NOT EXISTS usage_stats (
     user_id       TEXT PRIMARY KEY,
-    display_name  TEXT NOT NULL DEFAULT '',
+    username      TEXT NOT NULL DEFAULT '',
     input_tokens  INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     cost          REAL NOT NULL DEFAULT 0,
@@ -122,6 +122,16 @@ def init_db(path: str | None = None):
             tcols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
             if "embedding" not in tcols:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN embedding BLOB")
+        # usage_stats originally stored a nickname (display_name); it now
+        # stores the account username. Rename in place when upgrading.
+        ucols = [r[1] for r in con.execute("PRAGMA table_info(usage_stats)")]
+        if ucols and "username" not in ucols:
+            try:
+                con.execute("ALTER TABLE usage_stats "
+                            "RENAME COLUMN display_name TO username")
+            except sqlite3.OperationalError:
+                con.execute("ALTER TABLE usage_stats "
+                            "ADD COLUMN username TEXT NOT NULL DEFAULT ''")
         con.commit()
     finally:
         con.close()
@@ -855,12 +865,12 @@ def stats(channel_id=None):
 
 # ---------------- usage stats (/leaderboard) ----------------
 
-def add_usage(user_id, display_name="", input_tokens=0, output_tokens=0,
+def add_usage(user_id, username="", input_tokens=0, output_tokens=0,
               cost=0.0, calls=1):
     """Accumulate one user's token/cost usage (upsert, additive).
 
-    Counters add onto any existing row; the display name is refreshed
-    only when a non-empty one is supplied. No-op for an empty user_id.
+    Counters add onto any existing row; the username is refreshed only
+    when a non-empty one is supplied. No-op for an empty user_id.
     """
     uid = str(user_id or "").strip()
     if not uid:
@@ -878,14 +888,14 @@ def add_usage(user_id, display_name="", input_tokens=0, output_tokens=0,
     try:
         con.execute(
             """INSERT INTO usage_stats
-                   (user_id, display_name, input_tokens, output_tokens,
+                   (user_id, username, input_tokens, output_tokens,
                     cost, calls, updated_at)
                VALUES (?,?,?,?,?,?,?)
                ON CONFLICT(user_id) DO UPDATE SET
-                   display_name = CASE
-                       WHEN excluded.display_name != ''
-                       THEN excluded.display_name
-                       ELSE usage_stats.display_name END,
+                   username = CASE
+                       WHEN excluded.username != ''
+                       THEN excluded.username
+                       ELSE usage_stats.username END,
                    input_tokens = usage_stats.input_tokens
                                   + excluded.input_tokens,
                    output_tokens = usage_stats.output_tokens
@@ -893,7 +903,7 @@ def add_usage(user_id, display_name="", input_tokens=0, output_tokens=0,
                    cost = usage_stats.cost + excluded.cost,
                    calls = usage_stats.calls + excluded.calls,
                    updated_at = excluded.updated_at""",
-            (uid, str(display_name or ""), tin, tout, cost, calls,
+            (uid, str(username or ""), tin, tout, cost, calls,
              time.time()),
         )
         con.commit()
@@ -910,7 +920,7 @@ def get_usage_leaderboard(limit=10):
     con = _connect()
     try:
         rows = con.execute(
-            """SELECT user_id, display_name, input_tokens, output_tokens,
+            """SELECT user_id, username, input_tokens, output_tokens,
                       cost, calls
                FROM usage_stats
                ORDER BY (input_tokens + output_tokens) DESC, cost DESC,

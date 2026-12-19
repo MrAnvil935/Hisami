@@ -2435,7 +2435,7 @@ class ContinuePromptModal(discord.ui.Modal):
             try:
                 await asyncio.to_thread(
                     mem_store.add_usage, str(conversation.get("user_id", "")),
-                    str(getattr(interaction.user, "display_name", "") or ""),
+                    str(interaction.user),
                     usage.get("input_tokens", 0),
                     usage.get("output_tokens", 0),
                     usage.get("cost", 0.0))
@@ -3279,7 +3279,7 @@ async def prompt_command(
         try:
             await asyncio.to_thread(
                 mem_store.add_usage, str(interaction.user.id),
-                str(getattr(interaction.user, "display_name", "") or ""),
+                str(interaction.user),
                 usage.get("input_tokens", 0), usage.get("output_tokens", 0),
                 usage.get("cost", 0.0))
         except Exception:
@@ -3556,8 +3556,7 @@ async def on_message(message):
                     await asyncio.to_thread(
                         mem_store.add_usage,
                         str(message.author.id),
-                        str(getattr(message.author, "display_name", "")
-                            or ""),
+                        str(message.author),
                         usage.get("input_tokens", 0),
                         usage.get("output_tokens", 0),
                         usage.get("cost", 0.0))

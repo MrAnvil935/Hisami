@@ -27,10 +27,10 @@ The bot builds an embedding index from exported Discord messages and uses it as 
 * Slash commands for status information and maintenance, plus
   `/leaderboard` — a public per-user ranking of token usage (input and
   output shown separately, with total tokens and cost) accumulated from
-  mention replies and `/prompt`; local (Ollama) tokens count toward the
-  totals at $0 cost. Cost comes from OpenRouter's `usage` (BYOK/local
-  included); background summarizer/fact/curator calls are not attributed
-  to users.
+  mention replies and `/prompt`. Users are listed by their account
+  username, not server nickname; local (Ollama) tokens count toward the
+  totals at $0 cost. Cost comes from OpenRouter's `usage`; background
+  summarizer/fact/curator calls are not attributed to users.
 * Two-sink debug logging: concise terminal + full payloads on disk
 * Replies on @-mention in servers; in DMs every message gets a reply
   (5s per-user cooldown still applies everywhere)

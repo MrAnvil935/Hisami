@@ -86,7 +86,9 @@ def format_cost(cost):
 
 
 def _label(row):
-    name = str(row.get("display_name") or "").replace("\n", " ").strip()
+    # Usernames (account names), not server nicknames/display names.
+    name = str(row.get("username") or row.get("display_name") or "")
+    name = name.replace("\n", " ").strip()
     if name:
         return name
     uid = str(row.get("user_id") or "?").strip() or "?"
@@ -97,7 +99,7 @@ def format_leaderboard(rows, totals=None, limit=10,
                        title="Token leaderboard"):
     """Render the leaderboard as markdown (rows already ranked).
 
-    rows: [{user_id, display_name, input_tokens, output_tokens, cost,
+    rows: [{user_id, username, input_tokens, output_tokens, cost,
             calls}] best-first. totals: optional aggregate dict for the
     header line. Empty board -> a short "nothing yet" notice. Pure.
     """
