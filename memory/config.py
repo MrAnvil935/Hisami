@@ -97,6 +97,26 @@ def provider_order_for(model, providers):
     return [str(p).strip() for p in entry if str(p).strip()]
 
 
+SERVICE_TIERS = ("default", "flex", "priority", "fast", "ultrafast")
+
+
+def service_tier_for(model, tiers):
+    """Opt-in service tier to request for an OpenRouter model slug.
+
+    `tiers` maps an exact model slug to a tier name (flex = cheaper/lower
+    priority, priority/fast = faster/pricier, ultrafast, default). Only
+    the known tier values are accepted; an unknown tier or wrong type
+    yields '' so a typo can never break a request. Pure (no I/O).
+    """
+    if not isinstance(tiers, dict):
+        return ""
+    value = tiers.get(str(model))
+    if not isinstance(value, str):
+        return ""
+    value = value.strip().lower()
+    return value if value in SERVICE_TIERS else ""
+
+
 def ollama_base(url, default=DEFAULT_OLLAMA_BASE):
     """Derive the Ollama server base (scheme://host:port) from any URL form.
 

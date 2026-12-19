@@ -33,7 +33,10 @@ The bot builds an embedding index from exported Discord messages and uses it as 
   summarizer/fact/curator calls are not attributed to users.
 * Two-sink debug logging: concise terminal + full payloads on disk
 * Replies on @-mention in servers; in DMs every message gets a reply
-  (5s per-user cooldown still applies everywhere)
+  (5s per-user cooldown still applies everywhere). A bare ping with no
+  text nudges "say something" only when it has nothing else to go on —
+  a reply (parent context) or one carrying an image/video is processed
+  normally
 * Long replies split into at most `reply_max_parts` (default 3)
   Discord-sized messages instead of truncating — paragraph breaks
   preferred, fenced code blocks closed/reopened across chunks so
@@ -131,6 +134,12 @@ Tunable groups (all have built-in defaults, see `config.json`):
   models are sent with `provider.order` + `allow_fallbacks: false`, so a
   request never silently routes to a different host; unlisted models stay
   unrestricted
+* `openrouter_service_tiers` — optional opt-in service tier per model slug
+  (`{"google/gemini-helium": "flex"}`). Sent as the top-level `service_tier`
+  field; flex endpoints always need this opt-in and are cheaper but lower
+  priority, `priority`/`fast` is faster but pricier, `ultrafast` tries
+  ultrafast → priority → standard. Unknown values are ignored, and the
+  tier OpenRouter actually served is logged when one is configured.
 * `ollama_autoload` — preload Ollama models at startup (default `false`;
   a 12b + vision + embed load can exceed VRAM unasked). The embedding model
   preloads whenever the server is up regardless of this flag; generation

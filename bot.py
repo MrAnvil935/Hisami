@@ -114,6 +114,7 @@ def apply_config(cfg, initial=False):
     global MEMORY_SUMMARY_LIMIT
     global OLLAMA_MODEL, OLLAMA_TIMEOUT, OLLAMA_URL, OPENROUTER_API_KEY
     global OPENROUTER_HEADERS, OPENROUTER_NO_CACHE, OPENROUTER_PROVIDERS
+    global OPENROUTER_SERVICE_TIERS
     global PROMPT_COMMAND_DESCRIPTION, PROMPT_COMMAND_NAME
     global PROMPT_FETCH_CHARS, PROMPT_FETCH_COUNT, PROMPT_FETCH_ENABLED
     global PROMPT_FETCH_MAX_BYTES, PROMPT_FETCH_TIMEOUT
@@ -170,6 +171,11 @@ def apply_config(cfg, initial=False):
     # no entry stay unrestricted.
     _providers = cfg.get("openrouter_providers") or {}
     OPENROUTER_PROVIDERS = dict(_providers) if isinstance(_providers, dict) else {}
+    # Optional opt-in service tiers per model slug, e.g.
+    # {"google/gemini-helium": "flex"}. Flex endpoints always need an
+    # explicit opt-in; unknown values are ignored by the helper.
+    _tiers = cfg.get("openrouter_service_tiers") or {}
+    OPENROUTER_SERVICE_TIERS = dict(_tiers) if isinstance(_tiers, dict) else {}
 
     MASTER_PROMPT = cfg["master_prompt"]
     PROMPT_SYSTEM = cfg.get("prompt_system", "You are a helpful assistant.")
@@ -1465,6 +1471,11 @@ def _openrouter_provider_for(model):
     return mem_config.provider_order_for(model, OPENROUTER_PROVIDERS)
 
 
+def _openrouter_service_tier_for(model):
+    """Opt-in service tier for an OpenRouter model slug ('' = none)."""
+    return mem_config.service_tier_for(model, OPENROUTER_SERVICE_TIERS)
+
+
 async def openrouter_chat(messages, model, tag_as_fallback=False,
                           temperature=0.9, max_tokens=None,
                           timeout=None, max_retries=None, purpose="chat",
@@ -1496,6 +1507,13 @@ async def openrouter_chat(messages, model, tag_as_fallback=False,
             "order": providers,
             "allow_fallbacks": False,
         }
+
+    # Opt-in service tier (e.g. flex = cheaper, lower processing priority).
+    # Flex endpoints always require this explicit opt-in; fallback stays
+    # price-bounded so the flex rate is never exceeded.
+    service_tier = _openrouter_service_tier_for(model)
+    if service_tier:
+        payload["service_tier"] = service_tier
 
     if OPENROUTER_NO_CACHE:
         # Documented off-switch for OpenAI GPT-5.6+ (explicit mode with
@@ -1586,6 +1604,12 @@ async def openrouter_chat(messages, model, tag_as_fallback=False,
 
             if usage is not None:
                 mem_usage.accumulate(usage, *mem_usage.from_openrouter(data))
+
+            if service_tier:
+                # Confirm which tier actually served it (may differ when
+                # the flex/priority endpoint was unavailable).
+                log.info("[%s] service_tier=%s served=%s", model,
+                         service_tier, data.get("service_tier"))
 
             if tag_as_fallback:
                 reply = f"-# [fallback: {model}]\n{reply}"
@@ -3464,11 +3488,14 @@ async def on_message(message):
 
     # Guard on the ping-stripped text (a bare ping should nudge, not
     # generate), but feed the raw text to assembly so the self-ping
-    # resolves to @Assistant instead of vanishing.
+    # resolves to @Assistant instead of vanishing. A bare ping that is a
+    # reply (parent context) or carries media (can be described) is still
+    # processed normally.
     ping_stripped = re.sub(
         rf"<@!?{client.user.id}>", "", message.content).strip()
 
-    if not ping_stripped:
+    if mem_buffer.should_nudge_bare_ping(
+            ping_stripped, bool(reply_to), bool(msg_attachments)):
         await message.reply("Say something after pinging me.")
         return
 

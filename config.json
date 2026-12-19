@@ -22,6 +22,13 @@
   //   "nvidia/nemotron-3-ultra-550b-a55b:free": "NVIDIA",
   //   "nex-agi/nex-n2.5-mini:free": ["Nex AGI"],
   "openrouter_providers": {},
+  // Optional opt-in service tiers per model slug. Flex endpoints are
+  // always opt-in and are cheaper but lower priority; priority/fast is
+  // faster but pricier; ultrafast tries ultrafast then priority then
+  // standard. Values: default | flex | priority (or fast) | ultrafast.
+  // Unknown values are ignored. Example:
+  //   "google/gemini-helium": "flex"
+  "openrouter_service_tiers": {},
 
   // Primary chat model (OpenRouter). Used when the local ollama_model
   // below is not loaded.

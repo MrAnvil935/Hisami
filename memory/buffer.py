@@ -251,6 +251,19 @@ def attach_image_note(content, descriptions):
     return "\n".join([base] + notes) if base else "\n".join(notes)
 
 
+def should_nudge_bare_ping(ping_stripped, is_reply=False, has_media=False):
+    """True when a ping carries nothing to act on (a bare mention only).
+
+    A ping with no text should get a "say something" nudge ONLY when it
+    also has nothing else to go on. A reply still has its parent as
+    context, and media can be described, so both are processed normally.
+    Pure function (no I/O).
+    """
+    return (not str(ping_stripped or "").strip()
+            and not is_reply
+            and not has_media)
+
+
 def format_history_line(msg, parent=None, bot_id="", bot_name="Assistant",
                         names=None):
     """Render one window message for the prompt.

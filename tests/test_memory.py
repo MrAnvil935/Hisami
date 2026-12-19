@@ -762,6 +762,21 @@ class BufferTest(TempDBMixin, unittest.TestCase):
         self.assertEqual(turns[0]["content"], "alice: ping @Assistant")
         self.assertEqual(turns[-1]["content"], "bob: and @Assistant?")
 
+    def test_should_nudge_bare_ping(self):
+        nudge = mem_buffer.should_nudge_bare_ping
+        # bare mention with nothing else -> nudge
+        self.assertTrue(nudge(""))
+        self.assertTrue(nudge("   "))
+        self.assertTrue(nudge(None))
+        # a reply still has its parent as context -> process
+        self.assertFalse(nudge("", is_reply=True))
+        # media can be described -> process
+        self.assertFalse(nudge("", has_media=True))
+        self.assertFalse(nudge("", is_reply=True, has_media=True))
+        # any text -> process
+        self.assertFalse(nudge("what is this"))
+        self.assertFalse(nudge("what is this", is_reply=True, has_media=True))
+
     def test_load_window_exclude_authors(self):
         mem_store.add_message("cw", 1, "u1", "alice", "user", "hi there")
         mem_store.add_message("cw", 2, "u9", "mallory", "user", "secret")
@@ -1672,6 +1687,27 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(mem_config.provider_order_for("a", None), [])
         self.assertEqual(mem_config.provider_order_for("a", "nope"), [])
         self.assertEqual(mem_config.provider_order_for("a", {"a": 5}), [])
+
+    def test_service_tier_for(self):
+        tiers = {
+            "google/gemini-helium": "flex",
+            "x/y": "PRIORITY",       # normalized to lowercase
+            "z/w": " fast ",         # trimmed
+            "bad/1": "turbo",        # unknown tier -> ignored
+            "bad/2": 5,              # wrong type -> ignored
+            "bad/3": "",             # empty -> ignored
+        }
+        self.assertEqual(
+            mem_config.service_tier_for("google/gemini-helium", tiers), "flex")
+        self.assertEqual(mem_config.service_tier_for("x/y", tiers), "priority")
+        self.assertEqual(mem_config.service_tier_for("z/w", tiers), "fast")
+        self.assertEqual(mem_config.service_tier_for("bad/1", tiers), "")
+        self.assertEqual(mem_config.service_tier_for("bad/2", tiers), "")
+        self.assertEqual(mem_config.service_tier_for("bad/3", tiers), "")
+        # unlisted model and malformed maps stay unrestricted
+        self.assertEqual(mem_config.service_tier_for("nope", tiers), "")
+        self.assertEqual(mem_config.service_tier_for("a", None), "")
+        self.assertEqual(mem_config.service_tier_for("a", "x"), "")
 
     def test_diff_configs(self):
         self.assertEqual(mem_config.diff_configs({"a": 1}, {"a": 1}), [])
